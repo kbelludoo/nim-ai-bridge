@@ -8,7 +8,7 @@ A small Nim toolkit for driving AI coding agents through their **official** CLIs
 |---|---|---|
 | Kiro | Official Kiro CLI v3, JSONL, local sandbox | Verified: real authenticated run, 8 offline checks |
 | Antigravity | Official `agy` CLI | Binary checked; remote sessions support interactive CLI, not print mode according to current docs. Authentication/adapter testing remains. |
-| OpenHands | Documented Cloud REST API | Planned; verify account entitlement and API key scope first |
+| OpenHands | Documented Cloud REST API V1 | Verified: scoped read-only account key, real status GET, 6 offline checks |
 | Grok Bot | Documented authenticated routine webhook | Planned; requires connected Bot and an explicit routine |
 | Muse | Approved browser / GitHub task queue | No equivalent official direct consumer endpoint verified. |
 | Mistral Vibe | Official CLI and documented output modes | Planned; verify authentication and plan bounds. |
@@ -41,3 +41,15 @@ The adapter invokes an argument vector without shell evaluation, strips unnecess
 Add narrow adapters using documented surfaces and exact cache keys, with separate measurements of RAM, latency, task completion and provider-native usage. **No automatic completion from HTTP 200/exit 0**; require task-specific evidence and terminal status. Keep quota units separate and secrets external. Use only services and repositories you are authorized to access.
 
 MIT license.
+
+## OpenHands read-only adapter
+
+Compile with Nim 2.4.4 and SSL enabled. Use a dedicated account-scoped read-only API key from the [official OpenHands settings](https://docs.openhands.dev/openhands/usage/cloud/cloud-api); store it as a private regular file (0600), never commit it. The client uses only the documented V1 conversation status/search GET, respects the configured HTTPS proxy, validates TLS, prohibits redirects, caps response size and emits only IDs/status fields, not titles, source code or conversation contents.
+
+```sh
+nim c -d:release -d:ssl -o:build/openhands-nim src/openhands_nim.nim
+nim c -r -d:release -d:ssl tests/test_readonly.nim
+OH_KEY_FILE=/private/readonly.key build/openhands-nim
+```
+
+Verified 6/6 offline parser tests and a live authorized HTTP response with a real finished conversation using Nim's HTTP client. This is a status lookup, not a new model call or proof of the underlying work's correctness. Agent start requires separately scoped permission and is not implemented in this version. No paid model API key used.
