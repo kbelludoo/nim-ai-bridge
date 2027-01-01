@@ -289,7 +289,9 @@ proc checkAncestors(absRoot: string) =
 
 proc readRegularBounded(path: string, maxBytes: int64,
                         requirePrivate = true): string =
-  let fd = posix.open(path.cstring, O_RDONLY or ONoFollow)
+  # Open nonblocking before fstat: opening a FIFO read-only without
+  # O_NONBLOCK can wait forever while the store lock is held.
+  let fd = posix.open(path.cstring, O_RDONLY or ONoFollow or O_NONBLOCK)
   if fd < 0: fail("cannot open regular file: " & path)
   defer: discard posix.close(fd)
   var s: Stat
@@ -321,9 +323,13 @@ proc writeExclusive0600(path, content: string) =
     discard posix.close(fd)
 
 proc fsyncDir(dir: string) =
-  let fd = posix.open(dir.cstring, O_RDONLY or ONoFollow)
-  if fd >= 0:
-    discard fsync(fd); discard posix.close(fd)
+  let fd = posix.open(dir.cstring, O_RDONLY or ONoFollow or O_NONBLOCK)
+  if fd < 0: fail("cannot open store directory: " & dir)
+  defer: discard posix.close(fd)
+  var s: Stat
+  if fstat(fd, s) != 0 or not isDirMode(s.st_mode):
+    fail("not a store directory: " & dir)
+  if fsync(fd) != 0: fail("directory fsync failed: " & dir)
 
 proc checkMarker(dir, kind: string) =
   let p = dir / MarkerName
@@ -424,7 +430,7 @@ type FileLock = object
 proc acquireLock(store: Store): FileLock =
   let path = store.root / LockName
   discard readRegularBounded(path, 0)
-  let fd = posix.open(path.cstring, O_RDWR or ONoFollow)
+  let fd = posix.open(path.cstring, O_RDWR or ONoFollow or O_NONBLOCK)
   if fd < 0: fail("cannot open lock")
   var s: Stat
   if fstat(fd, s) != 0 or not isRegMode(s.st_mode) or
@@ -834,3 +840,4 @@ proc appendMessage*(dir: string, m: Message, allowlist: seq[string],
         fail("round limit: max 3 question/reply pairs")
     discard publishImmutable(store.journalDir, finalName, ".msg-tmp-", content)
   true
+
