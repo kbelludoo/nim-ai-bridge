@@ -17,16 +17,27 @@ template expectFail(name: string, body: untyped) =
 proc fixture(): Manifest =
   Manifest(scope: "synthetic-scope", repo: "synthetic/repo", tree: "tree1",
     head: "head1", base: "base1", mergeBase: "mb1",
+    mergeBaseProof: "merge-base:mb1:base1:head1",
+    purpose: "synthetic-test", command: "nim c -r synthetic",
+    environment: "synthetic-env",
     entries: @[
       TreeEntry(path: "src/a.nim", state: "clean", mode: "100644",
-                contentHash: sha256Hex("a")),
-      TreeEntry(path: "src/b.nim", state: "unstaged", mode: "100755",
-                contentHash: sha256Hex("b")),
+                contentHash: sha256Hex("a"), stagedHash: sha256Hex("a"),
+                worktreeHash: sha256Hex("a")),
+      TreeEntry(path: "src/b.nim", state: "staged_unstaged", mode: "100755",
+                contentHash: sha256Hex("b"), stagedHash: sha256Hex("b-staged"),
+                worktreeHash: sha256Hex("b")),
       TreeEntry(path: "link", state: "untracked", mode: "120000",
+                contentHash: sha256Hex("src/a.nim"), stagedHash: AbsentSentinel,
+                worktreeHash: sha256Hex("src/a.nim"),
                 symlinkTarget: "src/a.nim"),
       TreeEntry(path: "sub", state: "clean", mode: "160000",
+                contentHash: sha256Hex("subcommit1"),
+                stagedHash: "subcommit1", worktreeHash: "subcommit1",
                 submoduleCommit: "subcommit1"),
-      TreeEntry(path: "gone.nim", state: "absent", mode: "absent")],
+      TreeEntry(path: "gone.nim", state: "absent", mode: "absent",
+                contentHash: AbsentSentinel, stagedHash: AbsentSentinel,
+                worktreeHash: AbsentSentinel)],
     dependencies: @["dep-b", "dep-a"], compiler: "nim 2.4.4 synthetic",
     flags: @["-d:release", "--mm:orc"],
     inputs: @[NamedHash(name: "in1", hash: sha256Hex("in1"))],
@@ -78,7 +89,16 @@ altered("scope", proc(x: var Manifest) = x.scope = "other")
 altered("tree", proc(x: var Manifest) = x.tree = "tree2")
 altered("head", proc(x: var Manifest) = x.head = "head2")
 altered("base", proc(x: var Manifest) = x.base = "base2")
-altered("mergeBase", proc(x: var Manifest) = x.mergeBase = "mb2")
+altered("mergeBase", proc(x: var Manifest) =
+  x.mergeBase = "mb2"; x.mergeBaseProof = "merge-base:mb2:base1:head1")
+altered("purpose", proc(x: var Manifest) = x.purpose = "other")
+altered("command", proc(x: var Manifest) = x.command = "nim other")
+altered("environment", proc(x: var Manifest) = x.environment = "other-env")
+altered("staged hash only", proc(x: var Manifest) =
+  x.entries[1].stagedHash = sha256Hex("b-staged-2"))
+altered("worktree hash only", proc(x: var Manifest) =
+  x.entries[1].contentHash = sha256Hex("b2")
+  x.entries[1].worktreeHash = sha256Hex("b2"))
 altered("dirty state", proc(x: var Manifest) = x.entries[0].state = "staged")
 altered("mode", proc(x: var Manifest) = x.entries[0].mode = "100755")
 altered("content", proc(x: var Manifest) = x.entries[0].contentHash = sha256Hex("z"))
@@ -86,7 +106,9 @@ altered("symlink target", proc(x: var Manifest) = x.entries[2].symlinkTarget = "
 altered("submodule", proc(x: var Manifest) = x.entries[3].submoduleCommit = "sub2")
 altered("absent becomes present", proc(x: var Manifest) =
   x.entries[4] = TreeEntry(path: "gone.nim", state: "untracked", mode: "100644",
-                           contentHash: sha256Hex("g")))
+                           contentHash: sha256Hex("g"),
+                           stagedHash: AbsentSentinel,
+                           worktreeHash: sha256Hex("g")))
 altered("dependency", proc(x: var Manifest) = x.dependencies = @["dep-a", "dep-c"])
 altered("compiler", proc(x: var Manifest) = x.compiler = "nim other")
 altered("flag order", proc(x: var Manifest) = x.flags = @["--mm:orc", "-d:release"])
@@ -103,28 +125,68 @@ var emptyTree = fixture(); emptyTree.entries = @[]
 expectFail("empty FULL_TREE refuses put"):
   discard cachePut(cacheDir, emptyTree, emptyTree, "r", 1000, 60)
 
+var noPurpose = fixture(); noPurpose.purpose = ""
+expectFail("missing purpose refuses put"):
+  discard cachePut(cacheDir, noPurpose, noPurpose, "r", 1000, 60)
+var noMbProof = fixture(); noMbProof.mergeBaseProof = ""
+expectFail("missing merge-base proof refuses put"):
+  discard cachePut(cacheDir, noMbProof, noMbProof, "r", 1000, 60)
+var badMbProof = fixture(); badMbProof.mergeBaseProof = "merge-base:mbX:base1:head1"
+expectFail("unbound merge-base proof refuses put"):
+  discard cachePut(cacheDir, badMbProof, badMbProof, "r", 1000, 60)
+var noStaged = fixture(); noStaged.entries[1].stagedHash = ""
+expectFail("missing staged hash refuses put"):
+  discard cachePut(cacheDir, noStaged, noStaged, "r", 1000, 60)
+
 # Tree changed during execution: not cached.
 var changed = fixture(); changed.head = "head2"
+changed.mergeBaseProof = "merge-base:mb1:base1:head2"
 expectFail("before/after mismatch refuses put"):
   discard cachePut(cacheDir, m, changed, "r", 1000, 60)
 
-# TTL expiry and backwards clock fail closed.
-check(not cacheGet(cacheDir, m, 1000 + 3600).found, "expired entry misses")
-check(not cacheGet(cacheDir, m, 999).found, "backwards clock misses")
-
-# Corruption and symlink entries miss; interrupted temp is ignored and GC'd.
-let entryPath = cacheDir / (key & ".json")
+# Corruption/symlink miss; GC removes only own namespace artifacts and
+# preserves unrelated files in root, cache dir and journal dir.
+let entryPath = cacheDir / "cache" / ("det-" & key & ".json")
 let saved = readFile(entryPath)
 writeFile(entryPath, "{corrupt")
 check(not cacheGet(cacheDir, m, 1001).found, "corrupt entry misses")
-writeFile(cacheDir / ".tmp-999-1", "partial")
-check(cacheGc(cacheDir, 1001) >= 2, "gc removes corrupt entry and temp")
+writeFile(cacheDir / "cache" / ".det-tmp-999-1", "partial")
+writeFile(cacheDir / "unrelated.json", "{ \"not_a_cache_entry\": true }")
+writeFile(cacheDir / "cache" / "unrelated.json", "{ \"not_a_cache_entry\": true }")
+writeFile(cacheDir / "journal" / "unrelated.json", "{ \"not_a_cache_entry\": true }")
+check(cacheGc(cacheDir, 1001) == 2, "gc removes only corrupt own entry and temp")
+check(fileExists(cacheDir / "unrelated.json") and
+      fileExists(cacheDir / "cache" / "unrelated.json") and
+      fileExists(cacheDir / "journal" / "unrelated.json"),
+      "gc preserves unrelated and journal files")
 writeFile(entryPath, saved)
+discard chmod(entryPath.cstring, Mode(0o600))
 check(cacheGet(cacheDir, m, 1001).found, "restored entry hits again")
 removeFile(entryPath)
 createSymlink(root / "elsewhere", entryPath)
 check(not cacheGet(cacheDir, m, 1001).found, "symlink entry misses")
+check(cacheGc(cacheDir, 1001) == 0 and symlinkExists(entryPath),
+      "gc never deletes symlink entry")
 removeFile(entryPath); writeFile(entryPath, saved)
+discard chmod(entryPath.cstring, Mode(0o600))
+
+# TTL expiry + durable high-water: no resurrection after expiry/rewind.
+let ttlDir = root / "ttl"
+discard cachePut(ttlDir, m, m, "ttl-result", 1000, 10)
+check(cacheGet(ttlDir, m, 1005).found, "entry hits inside TTL")
+check(not cacheGet(ttlDir, m, 1011).found, "expired entry misses")
+check(not cacheGet(ttlDir, m, 1005).found,
+      "rewound clock does not resurrect expired entry")
+expectFail("backdated put after high-water refused"):
+  discard cachePut(ttlDir, m, m, "ttl-result", 1005, 10)
+expectFail("zero ttl refused"):
+  discard cachePut(ttlDir, m, m, "r", 2000, 0)
+expectFail("oversized ttl refused"):
+  discard cachePut(ttlDir, m, m, "r", 2000, MaxTtlSec + 1)
+expectFail("negative timestamp refused"):
+  discard cachePut(ttlDir, m, m, "r", -1, 10)
+expectFail("expiry overflow refused"):
+  discard cachePut(ttlDir, m, m, "r", MaxTimestamp, 10)
 
 # Oversized result refused.
 expectFail("oversized result refused"):
@@ -142,8 +204,8 @@ for p in procs:
   p.close()
 check(allOk, "8 concurrent identical puts succeed")
 var entries = 0
-for kind, path in walkDir(concDir):
-  if kind == pcFile and path.endsWith(".json"): inc entries
+for kind, path in walkDir(concDir / "cache"):
+  if kind == pcFile and extractFilename(path).startsWith("det-"): inc entries
 check(entries == 1, "concurrency leaves exactly one entry")
 
 # Benchmark: bytes and time only, no invented tokens.
@@ -213,4 +275,96 @@ expectFail("fourth question exceeds round limit"):
   discard appendMessage(msgDir, msg("q4", "question", "agent-a", "agent-b",
     "fourth?", 1006), allow, @[], 1006)
 
+# --- review negatives: dirs, GC bounds, storage bounds, reply expiry ---
+let arbDir = root / "arbitrary"
+createDir(arbDir)
+writeFile(arbDir / "unrelated.json", "{ \"not_a_cache_entry\": true }")
+discard chmod(arbDir.cstring, Mode(0o750))
+expectFail("preexisting 0750 dir refused on put"):
+  discard cachePut(arbDir, m, m, "r", 1000, 60)
+expectFail("preexisting 0750 dir refused on get"):
+  discard cacheGet(arbDir, m, 1000)
+expectFail("preexisting 0750 dir refused on gc"):
+  discard cacheGc(arbDir, 1000)
+expectFail("preexisting 0750 dir refused on message"):
+  discard appendMessage(arbDir, msg("qArb", "question", "agent-a", "agent-b",
+    "x", 1000), allow, @[], 1000)
+check((getFileInfo(arbDir).permissions * {fpGroupRead, fpGroupExec}).card == 2 and
+      fileExists(arbDir / "unrelated.json"),
+      "refused dir permissions and files untouched (no chmod)")
+let arb700 = root / "arbitrary700"
+createDir(arb700); discard chmod(arb700.cstring, Mode(0o700))
+writeFile(arb700 / "foreign.txt", "x")
+expectFail("unmarked existing 0700 dir refused"):
+  discard cachePut(arb700, m, m, "r", 1000, 60)
+let realParent = root / "real-parent"
+createDir(realParent)
+createSymlink(realParent, root / "link-parent")
+expectFail("symlink ancestor refused"):
+  discard cachePut(root / "link-parent" / "store", m, m, "r", 1000, 60)
+
+# Bounded GC: at most MaxGcRemovePerCall own artifacts per call.
+let gcDir = root / "gc"
+discard cachePut(gcDir, m, m, "gc-result", 1000, 3600)
+for i in 1 .. MaxGcRemovePerCall + 2:
+  let p = gcDir / "cache" / ("det-" & sha256Hex("corrupt-" & $i) & ".json")
+  writeFile(p, "{corrupt"); discard chmod(p.cstring, Mode(0o600))
+writeFile(gcDir / "cache" / "unrelated.json", "{}")
+check(cacheGc(gcDir, 1001) == MaxGcRemovePerCall, "gc removal is bounded")
+check(cacheGc(gcDir, 1001) == 2, "gc second call removes remainder")
+check(fileExists(gcDir / "cache" / "unrelated.json") and
+      cacheGet(gcDir, m, 1001).found, "bounded gc preserves unrelated and valid")
+
+# Cache count bound.
+let fullDir = root / "full"
+discard cachePut(fullDir, m, m, "full-result", 1000, 3600)
+for i in 1 .. MaxCacheEntries - 1:
+  let p = fullDir / "cache" / ("det-" & sha256Hex("filler-" & $i) & ".json")
+  writeFile(p, "{}"); discard chmod(p.cstring, Mode(0o600))
+var otherManifest = fixture(); otherManifest.scope = "other-scope"
+expectFail("cache entry count bound refused"):
+  discard cachePut(fullDir, otherManifest, otherManifest, "r", 1000, 60)
+
+# Reply to expired target, and rollback after observing expiry.
+let expDir = root / "reply-expiry"
+var shortQ = msg("qShort", "question", "agent-a", "agent-b", "short?", 1000)
+shortQ.ttl = 10
+check(appendMessage(expDir, shortQ, allow, @[], 1000), "short question journaled")
+expectFail("reply after target expiry rejected"):
+  discard appendMessage(expDir, msg("rLate", "reply", "agent-b", "agent-a",
+    "late", 1011, replyTo = "qShort"), allow, @[], 1011)
+expectFail("reply with rewound clock rejected"):
+  discard appendMessage(expDir, msg("rRewind", "reply", "agent-b", "agent-a",
+    "rewind", 1005, replyTo = "qShort"), allow, @[], 1005)
+var badTtlMsg = msg("qTtl", "question", "agent-a", "agent-b", "x", 2000)
+badTtlMsg.ttl = MaxTtlSec + 1
+expectFail("message oversized ttl rejected"):
+  discard appendMessage(expDir, badTtlMsg, allow, @[], 2000)
+var manyRefs: seq[RefHash]
+for i in 1 .. MaxRefs + 1: manyRefs.add(refOk)
+expectFail("too many refs rejected"):
+  discard appendMessage(expDir, msg("qRefs", "question", "agent-a", "agent-b",
+    "x", 2000, refs = manyRefs), allow, @[refOk], 2000)
+var longScope = msg("qScope", "question", "agent-a", "agent-b", "x", 2000)
+longScope.scope = repeat("s", MaxScopeBytes + 1)
+expectFail("oversized scope rejected"):
+  discard appendMessage(expDir, longScope, allow, @[], 2000)
+expectFail("oversized sender rejected"):
+  discard appendMessage(expDir, msg("qSender", "question",
+    repeat("a", 65), "agent-b", "x", 2000), allow, @[], 2000)
+
+# Journal count bound with valid synthetic messages.
+let journalDir = root / "journal-full"
+for i in 1 .. MaxJournalEntries:
+  var q = msg("jq" & $i, "question", "agent-a", "agent-b", "x", 1000 + i)
+  q.thread = "thread-" & $i
+  discard appendMessage(journalDir, q, allow, @[], 1000 + i)
+var overflowQ = msg("jq-overflow", "question", "agent-a", "agent-b", "x",
+                    1000 + MaxJournalEntries + 1)
+overflowQ.thread = "thread-overflow"
+expectFail("journal entry count bound refused"):
+  discard appendMessage(journalDir, overflowQ, allow, @[],
+                        1000 + MaxJournalEntries + 1)
+
 echo "ALL ", passed, " CHECKS PASSED"
+
