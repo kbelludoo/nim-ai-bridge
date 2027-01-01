@@ -25,8 +25,19 @@ non-private (for example `0750`), unmarked, wrong-owner or
 symlink-ancestor path is refused on put/get/GC/message, with its
 permissions and files untouched. Only regular `0600` files owned by the
 current user are read inside the store; symlinks are never followed.
+Reads open nonblocking and verify the descriptor type before reading, so
+FIFO entries or control files cannot indefinitely block store operations.
+The tests use child processes with deadlines and verify lock recovery.
 
 ## Cache
+
+**Deployment gate:** this module validates the caller-supplied manifest;
+it does not collect or independently verify a Git FULL_TREE snapshot.
+Do not enable operational replay until the coordinator provides and
+tests complete index/worktree snapshots, including distinct staged and
+worktree mode/type changes, dependencies, environment and inputs.
+Synthetic tests of this module are not proof of that collector.
+
 
 - Key: canonical length-framed manifest hashed with a vendored FIPS 180-4
   SHA-256 (standard test vectors in the test suite). The manifest must
@@ -105,3 +116,4 @@ reply, rollback reply, allowlist, body budget, UTF-8, unknown and
 out-of-scope refs, ref/field bounds, expired replay, round limit).
 The benchmark reports measured time and bytes only; it does not invent
 token savings.
+
