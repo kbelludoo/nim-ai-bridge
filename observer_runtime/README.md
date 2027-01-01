@@ -14,10 +14,14 @@ training, production telemetry, dispatch, or a collector.
   are refused without chmod, adoption, or any write to the unrelated file.
   Stores created before the marker existed are refused; start a new path.
   `closeObserver` emits one `ekClose` and is idempotent.
-- The OS lock is acquired with a bounded nonblocking wait
-  (`LockWaitMs = 500` ms). If another process holds it, the event drops;
-  telemetry never blocks the observed operation indefinitely, and later
-  events recover once the lock is free.
+- Mutual exclusion is a Linux `flock` on a separately opened lock file:
+  descriptor-scoped, so it excludes writers across processes and across
+  threads of one process (POSIX `lockf` record locks are per-process and
+  are not used). It is acquired with a bounded nonblocking wait
+  (`LockWaitMs = 500` ms). If another writer holds it, the event drops;
+  telemetry never blocks the observed operation indefinitely, sequences
+  are never reused under contention, and later events recover once the
+  lock is free.
 - Wrappers instrument actual operations: `observedCachePut`,
   `observedCacheGet` (hit/miss/invalid, including a `CacheError` raised by
   the underlying get), `observedCacheGc`, and `observedAppendMessage`
@@ -72,7 +76,8 @@ absent, restart and rotation sequence persistence, origin mismatch,
 corrupt/wrong-mode/FIFO/symlink refusal without blocking, unmarked and
 hard-linked store files (log/state/lock/marker) refused untouched,
 symlink ancestor and non-private parent refusal, held-lock deadline with
-recovery, get `CacheError` telemetry, crash-interrupted append recovery,
-stale/invalid publication temps, corrupt-state and sequence-ceiling
-refusal, disabled observer, invalid bounds, and four concurrent
-processes producing unique sequences.
+recovery (external process and same process), get `CacheError`
+telemetry, crash-interrupted append recovery, stale/invalid publication
+temps, corrupt-state and sequence-ceiling refusal, disabled observer,
+invalid bounds, four concurrent processes, and repeated 8-thread
+init/close stress producing strictly increasing unique sequences.

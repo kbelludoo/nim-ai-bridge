@@ -223,10 +223,12 @@ ok not rtP.healthy and not fileExists(wideDir / "obs.jsonl")
 let lockLog = base / "held.jsonl"
 var rtH0 = initObserver(lockLog, 4096, oSynthetic, true, now)
 rtH0.closeObserver(now)
+proc cFlock(fd: cint, operation: cint): cint {.importc: "flock",
+  header: "<sys/file.h>".}
 let lockPid = fork()
 if lockPid == 0:
   let fd = open((lockLog & ".lock").cstring, O_RDWR)
-  discard lockf(fd, F_LOCK, 0)
+  discard cFlock(fd, 2) # LOCK_EX
   sleep(3000)
   quit(0)
 ok lockPid > 0
@@ -310,6 +312,53 @@ discard chmod((maxLog & ".state").cstring, 0o600)
 let maxBefore = readFile(maxLog)
 var rtM2 = initObserver(maxLog, 4096, oSynthetic, true, now)
 ok not rtM2.healthy and readFile(maxLog) == maxBefore
+
+# Same-process held flock excludes init (descriptor-scoped, unlike lockf):
+# event drops within deadline, nothing written through the lock.
+let sameLog = base / "sameproc.jsonl"
+var rtSP0 = initObserver(sameLog, 4096, oSynthetic, true, now)
+rtSP0.closeObserver(now)
+let sameBefore = readFile(sameLog)
+let heldFd = open((sameLog & ".lock").cstring, O_RDWR)
+ok heldFd >= 0 and cFlock(heldFd, 2) == 0
+let sameT0 = getMonoTime()
+var rtSP = initObserver(sameLog, 4096, oSynthetic, true, now)
+ok (getMonoTime() - sameT0).inMilliseconds < 2000
+ok rtSP.written == 0 and rtSP.dropped >= 1
+ok readFile(sameLog) == sameBefore
+discard cFlock(heldFd, 8); discard close(heldFd)
+var rtSP2 = initObserver(sameLog, 4096, oSynthetic, true, now)
+ok rtSP2.written == 1
+rtSP2.closeObserver(now)
+
+# Thread stress: 8 threads x 20 init/close pairs at the same marked path,
+# repeated. Retained sequences must be strictly increasing and unique,
+# JSONL valid, state never behind the last retained sequence.
+var threadPath: string
+var threadNow: int64
+proc threadWorker(id: int) {.thread.} =
+  {.cast(gcsafe).}:
+    for i in 0..<20:
+      var trt = initObserver(threadPath, 65536, oSynthetic, true, threadNow)
+      trt.closeObserver(threadNow)
+for round in 0..<2:
+  threadPath = base / ("threads" & $round & ".jsonl")
+  threadNow = now
+  var seed = initObserver(threadPath, 65536, oSynthetic, true, now)
+  seed.closeObserver(now)
+  let threadT0 = getMonoTime()
+  var threads: array[8, Thread[int]]
+  for i in 0..<8: createThread(threads[i], threadWorker, i)
+  joinThreads(threads)
+  let threadMs = (getMonoTime() - threadT0).inMilliseconds
+  obs = lines(threadPath)
+  echo "thread round=", round, " rows=", obs.len, " elapsed_ms=", threadMs
+  ok threadMs < 60000 and obs.len > 2
+  for i in 1..obs.high: ok obs[i].sequence > obs[i-1].sequence
+  let stateRaw = readFile(threadPath & ".state")
+  let stateSeq = parseBiggestInt(stateRaw.splitLines()[2][4..^1])
+  ok stateSeq >= obs[^1].sequence
+  ok getFileSize(threadPath) <= 65536
 
 removeDir(base)
 echo "observer runtime tests OK ", checks

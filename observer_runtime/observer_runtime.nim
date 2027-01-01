@@ -15,6 +15,13 @@ export observer.Origin, cache_message.Manifest, cache_message.TreeEntry,
 
 proc cRename(oldPath, newPath: cstring): cint {.importc: "rename",
   header: "<stdio.h>".}
+proc cFlock(fd: cint, operation: cint): cint {.importc: "flock",
+  header: "<sys/file.h>".}
+
+const
+  LockEx = 2.cint
+  LockNb = 4.cint
+  LockUn = 8.cint
 
 const
   MinLogBytes* = 1024
@@ -125,7 +132,12 @@ proc ensureStore(rt: ObserverRuntime): bool =
   let marker = existsValidPrivate(rt.markerPath)
   if marker.exists:
     if not marker.valid: return false
-    if readPathBounded(rt.markerPath, 256) != StoreMarker: return false
+    # A concurrent creator may have created the marker but not written it
+    # yet; wait briefly for its content instead of refusing the store.
+    let deadline = getMonoTime() + initDuration(milliseconds = LockWaitMs)
+    while readPathBounded(rt.markerPath, 256) != StoreMarker:
+      if getMonoTime() >= deadline: return false
+      sleep(2)
   else:
     if not marker.valid: return false
     for p in [rt.path, rt.statePath, rt.lockPath]:
@@ -151,11 +163,14 @@ proc ensureStore(rt: ObserverRuntime): bool =
   true
 
 proc acquireLock(fd: cint): bool =
-  ## Bounded nonblocking wait: telemetry drops instead of ever blocking
-  ## the observed operation indefinitely.
+  ## Bounded nonblocking wait on a Linux flock: locks are associated with
+  ## the open file description, so separate opens exclude each other
+  ## across both processes and threads of one process (unlike POSIX
+  ## lockf record locks, which are per-process). Telemetry drops instead
+  ## of ever blocking the observed operation indefinitely.
   let deadline = getMonoTime() + initDuration(milliseconds = LockWaitMs)
   while true:
-    if lockf(fd, F_TLOCK, 0) == 0: return true
+    if cFlock(fd, LockEx or LockNb) == 0: return true
     if getMonoTime() >= deadline: return false
     sleep(2)
 
@@ -250,7 +265,7 @@ proc emit(rt: var ObserverRuntime, kind: EventKind, component: string,
     defer: discard close(lockFd)
     if not acquireLock(lockFd):
       inc rt.dropped; return
-    defer: discard lockf(lockFd, F_ULOCK, 0)
+    defer: discard cFlock(lockFd, LockUn)
     # Re-validate under the lock: files may have been swapped while waiting.
     if not ensureStore(rt):
       inc rt.dropped; rt.healthy = false; return
