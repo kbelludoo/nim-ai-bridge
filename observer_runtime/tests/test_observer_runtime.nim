@@ -174,5 +174,142 @@ for o in obs:
   ok o.sequence notin seenSeq; seenSeq.add(o.sequence)
 ok countKind(obs, ekGetHit) == 40
 
+# GC metric unit: removed count must not be recorded as bytes.
+obs = lines(log)
+for o in obs:
+  if o.kind == ekGc: ok o.bytes.isNone
+
+# Unmarked pre-existing file is never adopted, even empty 0600; a hard
+# link at the log path is refused and the unrelated file stays untouched.
+let unrelated = base / "unrelated.jsonl"
+writeFile(unrelated, ""); discard chmod(unrelated.cstring, 0o600)
+ok link(unrelated.cstring, (base / "alias.jsonl").cstring) == 0
+var rtU = initObserver(unrelated, 4096, oSynthetic, true, now)
+ok not rtU.healthy and getFileSize(unrelated) == 0
+ok rtU.observedCacheGet(onStore, m, now).found
+ok getFileSize(unrelated) == 0
+ok not fileExists(unrelated & ".store")
+ok not fileExists(unrelated & ".state")
+ok not fileExists(unrelated & ".lock")
+
+# Hard links on any marked store file (log/state/lock/marker) are refused
+# without writing through the alias.
+for suffix in ["", ".state", ".lock", ".store"]:
+  let hp = base / ("hard" & suffix.replace(".", "-") & ".jsonl")
+  var hrt = initObserver(hp, 4096, oSynthetic, true, now)
+  ok hrt.healthy
+  hrt.closeObserver(now)
+  let before = readFile(hp & suffix)
+  ok link((hp & suffix).cstring, (hp & suffix & ".alias").cstring) == 0
+  var hrt2 = initObserver(hp, 4096, oSynthetic, true, now)
+  ok not hrt2.healthy
+  ok readFile(hp & suffix) == before
+  ok hrt2.observedCacheGet(onStore, m, now).found
+  ok readFile(hp & suffix) == before
+
+# Symlink ancestor and non-private parent are refused, nothing created.
+let realDir = base / "realdir"; createDir(realDir)
+discard chmod(realDir.cstring, 0o700)
+let linkDir = base / "linkdir"; createSymlink(realDir, linkDir)
+var rtS = initObserver(linkDir / "obs.jsonl", 4096, oSynthetic, true, now)
+ok not rtS.healthy and not fileExists(realDir / "obs.jsonl")
+let wideDir = base / "widedir"; createDir(wideDir)
+discard chmod(wideDir.cstring, 0o750)
+var rtP = initObserver(wideDir / "obs.jsonl", 4096, oSynthetic, true, now)
+ok not rtP.healthy and not fileExists(wideDir / "obs.jsonl")
+
+# Held lock: init and observed operation return within a deadline, the
+# event drops, and telemetry recovers after the lock is released.
+let lockLog = base / "held.jsonl"
+var rtH0 = initObserver(lockLog, 4096, oSynthetic, true, now)
+rtH0.closeObserver(now)
+let lockPid = fork()
+if lockPid == 0:
+  let fd = open((lockLog & ".lock").cstring, O_RDWR)
+  discard lockf(fd, F_LOCK, 0)
+  sleep(3000)
+  quit(0)
+ok lockPid > 0
+sleep(200)
+let lockT0 = getMonoTime()
+var rtH = initObserver(lockLog, 4096, oSynthetic, true, now)
+ok rtH.observedCacheGet(onStore, m, now).found
+let lockElapsedMs = (getMonoTime() - lockT0).inMilliseconds
+echo "held-lock elapsed_ms=", lockElapsedMs, " dropped=", rtH.dropped
+ok lockElapsedMs < 2000 and rtH.dropped >= 2
+var lockStatus: cint; ok waitpid(lockPid, lockStatus, 0) == lockPid
+let writtenBefore = rtH.written
+discard rtH.observedCacheGet(onStore, m, now)
+ok rtH.written == writtenBefore + 1
+rtH.closeObserver(now)
+
+# Get raising CacheError (invalid unmarked cache dir) emits invalid
+# telemetry and preserves the exact exception.
+let getLog = base / "geterr.jsonl"
+var rtG = initObserver(getLog, 4096, oSynthetic, true, now)
+let notDir = base / "not-a-dir"; writeFile(notDir, "x")
+var getRaised = false
+try: discard rtG.observedCacheGet(notDir, m, now)
+except CacheError: getRaised = true
+ok getRaised
+rtG.closeObserver(now)
+obs = lines(getLog)
+ok countKind(obs, ekInvalid) == 1
+
+# Crash-interrupted append: reserved sequence in state, partial fragment
+# in log. Recovery truncates only the fragment and never reuses sequence.
+let crashLog = base / "crash.jsonl"
+var rtCr = initObserver(crashLog, 4096, oSynthetic, true, now)
+rtCr.closeObserver(now)
+let crashSeq = rtCr.lastSequence
+writeFile(crashLog & ".state",
+  "observer-state-v1\norigin=oSynthetic\nseq=" & $(crashSeq + 1) & "\n")
+discard chmod((crashLog & ".state").cstring, 0o600)
+var cf = open(crashLog, fmAppend); cf.write("{\"partial\":"); cf.close()
+var rtCr2 = initObserver(crashLog, 4096, oSynthetic, true, now)
+ok rtCr2.healthy and rtCr2.lastSequence == crashSeq + 2
+rtCr2.closeObserver(now)
+obs = lines(crashLog)
+for i in 1..obs.high: ok obs[i].sequence > obs[i-1].sequence
+ok obs[^1].sequence == crashSeq + 3
+
+# Stale atomic-publication temps are cleaned; invalid temps are refused
+# untouched. Corrupt state never resurrects; sequence ceiling is safe.
+let tmpLog = base / "tmp.jsonl"
+var rtT = initObserver(tmpLog, 4096, oSynthetic, true, now)
+rtT.closeObserver(now)
+writeFile(tmpLog & ".state.tmp", "interrupted")
+discard chmod((tmpLog & ".state.tmp").cstring, 0o600)
+var rtT2 = initObserver(tmpLog, 4096, oSynthetic, true, now)
+ok rtT2.healthy and not fileExists(tmpLog & ".state.tmp")
+rtT2.closeObserver(now)
+ok mkfifo((tmpLog & ".tmp").cstring, 0o600) == 0
+let tmpBefore = readFile(tmpLog)
+var rtT3 = initObserver(tmpLog, 1024, oSynthetic, true, now)
+for i in 0..<30: discard rtT3.observedCacheGet(onStore, m, now)
+ok readFile(tmpLog) == tmpBefore or rtT3.dropped > 0
+var tst: Stat; ok lstat((tmpLog & ".tmp").cstring, tst) == 0
+ok (int(tst.st_mode) and 0o170000) == 0o010000 # FIFO untouched
+
+let corruptState = base / "cstate.jsonl"
+var rtCS = initObserver(corruptState, 4096, oSynthetic, true, now)
+rtCS.closeObserver(now)
+writeFile(corruptState & ".state", "garbage\n")
+discard chmod((corruptState & ".state").cstring, 0o600)
+let csBefore = readFile(corruptState)
+var rtCS2 = initObserver(corruptState, 4096, oSynthetic, true, now)
+ok not rtCS2.healthy and readFile(corruptState) == csBefore
+ok readFile(corruptState & ".state") == "garbage\n"
+
+let maxLog = base / "maxseq.jsonl"
+var rtM = initObserver(maxLog, 4096, oSynthetic, true, now)
+rtM.closeObserver(now)
+writeFile(maxLog & ".state",
+  "observer-state-v1\norigin=oSynthetic\nseq=" & $high(int64) & "\n")
+discard chmod((maxLog & ".state").cstring, 0o600)
+let maxBefore = readFile(maxLog)
+var rtM2 = initObserver(maxLog, 4096, oSynthetic, true, now)
+ok not rtM2.healthy and readFile(maxLog) == maxBefore
+
 removeDir(base)
 echo "observer runtime tests OK ", checks
