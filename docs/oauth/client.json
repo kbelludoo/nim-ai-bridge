@@ -1,0 +1,9 @@
+{
+  "client_id": "https://kbelludoo.github.io/nim-ai-bridge/oauth/client.json",
+  "client_name": "Nim AI Bridge",
+  "grant_types": [
+    "urn:ietf:params:oauth:grant-type:device_code",
+    "refresh_token"
+  ],
+  "token_endpoint_auth_method": "none"
+}
