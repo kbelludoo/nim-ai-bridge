@@ -17,11 +17,14 @@ training, production telemetry, dispatch, or a collector.
 - Mutual exclusion is a Linux `flock` on a separately opened lock file:
   descriptor-scoped, so it excludes writers across processes and across
   threads of one process (POSIX `lockf` record locks are per-process and
-  are not used). It is acquired with a bounded nonblocking wait
-  (`LockWaitMs = 500` ms). If another writer holds it, the event drops;
-  telemetry never blocks the observed operation indefinitely, sequences
-  are never reused under contention, and later events recover once the
-  lock is free.
+  are not used). It is acquired with an immediate nonblocking attempt
+  plus retries inside a `LockWaitMs = 2` ms budget. If another writer
+  holds it, the event drops recoverably (health is not poisoned);
+  telemetry adds at most that budget to the observed operation,
+  sequences are never reused under contention, and later events recover
+  once the lock is free. A store marker created but not yet written is
+  likewise a recoverable temporary drop inside the same budget, adopted
+  by a later event once complete.
 - Wrappers instrument actual operations: `observedCachePut`,
   `observedCacheGet` (hit/miss/invalid, including a `CacheError` raised by
   the underlying get), `observedCacheGc`, and `observedAppendMessage`

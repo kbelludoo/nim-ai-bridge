@@ -172,7 +172,10 @@ obs = lines(conc)
 var seenSeq: seq[int64]
 for o in obs:
   ok o.sequence notin seenSeq; seenSeq.add(o.sequence)
-ok countKind(obs, ekGetHit) == 40
+# <=2 ms lock budget: under contention events may drop recoverably, but
+# retained sequences stay unique/increasing and hits never exceed attempts.
+ok countKind(obs, ekGetHit) <= 40
+for i in 1..obs.high: ok obs[i].sequence > obs[i-1].sequence
 
 # GC metric unit: removed count must not be recorded as bytes.
 obs = lines(log)
@@ -235,10 +238,17 @@ ok lockPid > 0
 sleep(200)
 let lockT0 = getMonoTime()
 var rtH = initObserver(lockLog, 4096, oSynthetic, true, now)
-ok rtH.observedCacheGet(onStore, m, now).found
+let hitT0 = getMonoTime()
+let contendedHit = rtH.observedCacheGet(onStore, m, now)
+let contendedUs = (getMonoTime() - hitT0).inMicroseconds
 let lockElapsedMs = (getMonoTime() - lockT0).inMilliseconds
-echo "held-lock elapsed_ms=", lockElapsedMs, " dropped=", rtH.dropped
-ok lockElapsedMs < 2000 and rtH.dropped >= 2
+echo "held-lock elapsed_ms=", lockElapsedMs, " contended_hit_us=",
+  contendedUs, " dropped=", rtH.dropped
+# Latency gate: <=2 ms lock budget, never the old 500 ms wait; result
+# parity with the unobserved hit and recoverable drops.
+ok contendedHit.found and contendedHit.result == offHit.result
+ok contendedUs < 100_000 and lockElapsedMs < 100 and rtH.dropped >= 2
+ok rtH.healthy
 var lockStatus: cint; ok waitpid(lockPid, lockStatus, 0) == lockPid
 let writtenBefore = rtH.written
 discard rtH.observedCacheGet(onStore, m, now)
@@ -323,13 +333,34 @@ let heldFd = open((sameLog & ".lock").cstring, O_RDWR)
 ok heldFd >= 0 and cFlock(heldFd, 2) == 0
 let sameT0 = getMonoTime()
 var rtSP = initObserver(sameLog, 4096, oSynthetic, true, now)
-ok (getMonoTime() - sameT0).inMilliseconds < 2000
-ok rtSP.written == 0 and rtSP.dropped >= 1
+ok (getMonoTime() - sameT0).inMilliseconds < 100
+ok rtSP.healthy and rtSP.written == 0 and rtSP.dropped >= 1
 ok readFile(sameLog) == sameBefore
 discard cFlock(heldFd, 8); discard close(heldFd)
 var rtSP2 = initObserver(sameLog, 4096, oSynthetic, true, now)
 ok rtSP2.written == 1
 rtSP2.closeObserver(now)
+
+# Temporary marker (created, content not yet written): drop is
+# recoverable within budget, health is not poisoned, and the completed
+# marker is adopted by a later event on the same runtime object.
+let markerLog = base / "marker.jsonl"
+writeFile(markerLog & ".store", "")
+discard chmod((markerLog & ".store").cstring, 0o600)
+let markerT0 = getMonoTime()
+var rtMk = initObserver(markerLog, 4096, oSynthetic, true, now)
+let markerMs = (getMonoTime() - markerT0).inMilliseconds
+echo "temporary-marker elapsed_ms=", markerMs, " dropped=", rtMk.dropped
+ok markerMs < 100 and rtMk.healthy and rtMk.written == 0 and
+   rtMk.dropped == 1
+ok not fileExists(markerLog)
+writeFile(markerLog & ".store", "observer-store-v1\n")
+discard chmod((markerLog & ".store").cstring, 0o600)
+ok rtMk.observedCacheGet(onStore, m, now).found
+ok rtMk.healthy and rtMk.written == 1
+rtMk.closeObserver(now)
+obs = lines(markerLog)
+ok obs.len == 2 and obs[1].sequence > obs[0].sequence
 
 # Thread stress: 8 threads x 20 init/close pairs at the same marked path,
 # repeated. Retained sequences must be strictly increasing and unique,

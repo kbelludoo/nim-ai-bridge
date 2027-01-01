@@ -17,6 +17,7 @@ proc cRename(oldPath, newPath: cstring): cint {.importc: "rename",
   header: "<stdio.h>".}
 proc cFlock(fd: cint, operation: cint): cint {.importc: "flock",
   header: "<sys/file.h>".}
+proc schedYield(): cint {.importc: "sched_yield", header: "<sched.h>".}
 
 const
   LockEx = 2.cint
@@ -26,7 +27,7 @@ const
 const
   MinLogBytes* = 1024
   MaxLogBytes* = 16 * 1024 * 1024
-  LockWaitMs* = 500
+  LockWaitMs* = 2
   ONoFollow = 0o400000.cint
   OCloseExec = 0o2000000.cint
   StoreMarker = "observer-store-v1\n"
@@ -124,43 +125,49 @@ proc readPathBounded(path: string, bound: int): string =
   defer: discard close(fd)
   readFdBounded(fd, bound)
 
-proc ensureStore(rt: ObserverRuntime): bool =
+type StoreCheck = enum scOk, scInvalid, scTemporary
+
+proc ensureStore(rt: ObserverRuntime): StoreCheck =
   ## A store is adopted only with its marker. If the marker is absent and
   ## any store file already exists, that file is unrelated: refuse without
   ## creating or writing anything. A brand-new store gets its marker first.
-  if not checkAncestors(rt.path): return false
+  ## A marker whose content is not written yet is temporary: the event
+  ## drops recoverably within the same <=2 ms budget, never poisoning
+  ## health, and a later event adopts the completed marker.
+  if not checkAncestors(rt.path): return scInvalid
   let marker = existsValidPrivate(rt.markerPath)
   if marker.exists:
-    if not marker.valid: return false
-    # A concurrent creator may have created the marker but not written it
-    # yet; wait briefly for its content instead of refusing the store.
+    if not marker.valid: return scInvalid
     let deadline = getMonoTime() + initDuration(milliseconds = LockWaitMs)
     while readPathBounded(rt.markerPath, 256) != StoreMarker:
-      if getMonoTime() >= deadline: return false
-      sleep(2)
+      if getMonoTime() >= deadline: return scTemporary
+      discard schedYield()
   else:
-    if not marker.valid: return false
+    if not marker.valid: return scInvalid
     for p in [rt.path, rt.statePath, rt.lockPath]:
-      if existsValidPrivate(p).exists: return false
+      if existsValidPrivate(p).exists: return scInvalid
     let fd = open(rt.markerPath.cstring,
                   O_WRONLY or O_CREAT or O_EXCL or ONoFollow or OCloseExec,
                   0o600.Mode)
     if fd < 0:
-      # Lost a creation race: adopt only a valid marker.
+      # Lost a creation race: adopt only a valid completed marker; an
+      # in-progress marker is a recoverable temporary drop.
       let again = existsValidPrivate(rt.markerPath)
-      return again.exists and again.valid and
-        readPathBounded(rt.markerPath, 256) == StoreMarker
+      if again.exists and again.valid:
+        return if readPathBounded(rt.markerPath, 256) == StoreMarker: scOk
+               else: scTemporary
+      return scInvalid
     var s: Stat
     let ok = fstat(fd, s) == 0 and validPrivateStat(s) and
              writeAllFd(fd, StoreMarker)
     discard close(fd)
-    if not ok or not fsyncParent(rt.markerPath): return false
+    if not ok or not fsyncParent(rt.markerPath): return scInvalid
   # Validate every existing store file before opening/creating any of them.
   for p in [rt.path, rt.statePath, rt.lockPath]:
     let e = existsValidPrivate(p)
-    if e.exists and not e.valid: return false
-    if not e.exists and not e.valid: return false
-  true
+    if e.exists and not e.valid: return scInvalid
+    if not e.exists and not e.valid: return scInvalid
+  scOk
 
 proc acquireLock(fd: cint): bool =
   ## Bounded nonblocking wait on a Linux flock: locks are associated with
@@ -172,7 +179,7 @@ proc acquireLock(fd: cint): bool =
   while true:
     if cFlock(fd, LockEx or LockNb) == 0: return true
     if getMonoTime() >= deadline: return false
-    sleep(2)
+    discard schedYield()
 
 proc publishAtomic(path, data: string): bool =
   ## Crash-atomic publication: private temp file, fsync, rename over the
@@ -258,8 +265,10 @@ proc emit(rt: var ObserverRuntime, kind: EventKind, component: string,
   if not rt.enabled or rt.closed and kind != ekClose: return
   if not rt.healthy: inc rt.dropped; return
   try:
-    if not ensureStore(rt):
-      inc rt.dropped; rt.healthy = false; return
+    case ensureStore(rt)
+    of scTemporary: inc rt.dropped; return
+    of scInvalid: inc rt.dropped; rt.healthy = false; return
+    of scOk: discard
     let lockFd = openPrivate(rt.lockPath, O_RDWR)
     if lockFd < 0: inc rt.dropped; rt.healthy = false; return
     defer: discard close(lockFd)
@@ -267,8 +276,10 @@ proc emit(rt: var ObserverRuntime, kind: EventKind, component: string,
       inc rt.dropped; return
     defer: discard cFlock(lockFd, LockUn)
     # Re-validate under the lock: files may have been swapped while waiting.
-    if not ensureStore(rt):
-      inc rt.dropped; rt.healthy = false; return
+    case ensureStore(rt)
+    of scTemporary: inc rt.dropped; return
+    of scInvalid: inc rt.dropped; rt.healthy = false; return
+    of scOk: discard
     let stateExists = existsValidPrivate(rt.statePath).exists
     var stateSeq: int64
     if not stateExists:
