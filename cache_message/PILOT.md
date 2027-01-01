@@ -22,7 +22,10 @@ clean-only:
 - Use bounded read-only Git plumbing, no shell, no Git network protocols,
   no lazy fetch or replacement objects. Linux system Git, timeout, and
   Nim 2.4.4 are required; each Git process has a deadline. Intended for
-  a coordinator-owned isolated checkout with no concurrent writer.
+  a coordinator-owned isolated checkout with no concurrent writer. Final
+  path/index/tree checks also compare per-file inode, mode, size and
+  nanosecond mtime/ctime; this is a defense against ordinary changes,
+  not an atomic filesystem snapshot or a hostile-writer guarantee.
 - A trusted caller still supplies dependency/environment/command/input
   and oracle identities; this is not proof for arbitrary commands
   (which can read outside the tree or depend on other state). Verify
@@ -60,8 +63,8 @@ debug + 17/17 release, 66 checks total. Floppy executable SHA-256:
 The fixture's 29,110 source bytes produce a 316-byte evidence packet with
 exact checks: 98.91% fewer bytes (not measured model tokens). Ten distinct
 fresh target executions and ten exact replay checks; the replay executes
-no target Floppy process. Measured release batch: fresh ~85 ms, verified
-warm ~145 ms, so verification is slower for this small task. The cache
+no target Floppy process. Measured release batch: fresh ~84 ms, verified
+warm ~144 ms, so verification is slower for this small task. The cache
 should only be selected for expensive deterministic work where measured
 end-to-end savings justify verification overhead. No speed improvement,
 production deployment, actual AI transport, or billed token saving is
