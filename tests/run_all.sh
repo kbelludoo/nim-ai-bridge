@@ -15,12 +15,14 @@ mkdir -p "$ROOT/bridge"/{src,tests,build}
 cp src/{kiro_nim,openhands_nim,kilo_nim,kilo_device}.nim "$ROOT/bridge/src/"
 cp tests/{test_cli.py,test_readonly.nim,test_kilo.nim,test_device.nim} "$ROOT/bridge/tests/"
 cp -r quota "$ROOT/bridge/quota"
-mkdir -p "$ROOT/bridge"/{cache_message,observer_design}/tests
+mkdir -p "$ROOT/bridge"/{cache_message,observer_design,observer_runtime}/tests
 # Exact source/test files only. Do not copy local logs/caches/credentials.
 cp cache_message/{cache_message,fulltree_snapshot}.nim "$ROOT/bridge/cache_message/"
 cp cache_message/tests/{test_cache_message,test_fulltree_snapshot,test_floppy_message_pilot}.nim "$ROOT/bridge/cache_message/tests/"
 cp observer_design/observer.nim "$ROOT/bridge/observer_design/"
 cp observer_design/tests/test_observer.nim "$ROOT/bridge/observer_design/tests/"
+cp observer_runtime/observer_runtime.nim "$ROOT/bridge/observer_runtime/"
+cp observer_runtime/tests/test_observer_runtime.nim "$ROOT/bridge/observer_runtime/tests/"
 cd "$ROOT/bridge"
 for mode in debug release; do
   flags=()
@@ -32,7 +34,7 @@ for mode in debug release; do
   "$NIM" c -r "${flags[@]}" -d:ssl --hints:off --nimcache:"$ROOT/cache-oh-$mode" -o:"$ROOT/oh-tests" tests/test_readonly.nim
   "$NIM" c -r "${flags[@]}" -d:ssl --hints:off --nimcache:"$ROOT/cache-kilo-$mode" -o:"$ROOT/kilo-tests" tests/test_kilo.nim
   "$NIM" c -r "${flags[@]}" -d:ssl --hints:off --nimcache:"$ROOT/cache-device-$mode" -o:"$ROOT/device-tests" tests/test_device.nim
-  for test in cache_message/tests/test_cache_message.nim cache_message/tests/test_fulltree_snapshot.nim observer_design/tests/test_observer.nim; do
+  for test in cache_message/tests/test_cache_message.nim cache_message/tests/test_fulltree_snapshot.nim observer_design/tests/test_observer.nim observer_runtime/tests/test_observer_runtime.nim; do
     name="$(basename "$test" .nim)"
     "$NIM" c -r "${flags[@]}" --hints:off --nimcache:"$ROOT/cache-$name-$mode" -o:"$ROOT/$name-$mode" "$test"
   done
