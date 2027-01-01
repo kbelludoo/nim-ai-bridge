@@ -9,7 +9,7 @@ A small Nim toolkit for driving AI coding agents through their **official** CLIs
 | Kiro | Official Kiro CLI v3, JSONL, local sandbox | Verified: real authenticated run, 8 offline checks |
 | Antigravity | Official `agy` CLI | Binary checked; remote sessions support interactive CLI, not print mode according to current docs. Authenticated headless local plan run verified; Nim adapter pending. |
 | OpenHands | Documented Cloud REST API V1 | Verified: scoped reader and runner keys, real task start/status, 9 offline checks |
-| Kilo Gateway | Official public OpenAI-compatible API | Experimental: anonymous catalog preflight verified, 8 offline checks; live inference and personal token not yet verified. |
+| Kilo Gateway | Official API + OAuth device code | Includes personal-grant scope checks, zero-price catalog guard and explicit refresh/revoke. |
 | OpenCode | Official CLI | Installed and version command verified; model execution not yet verified. |
 | Grok Bot | Documented authenticated routine webhook | Planned; requires connected Bot and an explicit routine |
 | Muse | Approved browser / GitHub task queue | No equivalent official direct consumer endpoint verified. |
@@ -68,7 +68,7 @@ A start task is not a finished agent task. The adapter returns IDs and state, ne
 
 **Live proof:** one synthetic prompt, no repository, free DeepSeek Flash default, API POST WORKING → start-task READY → conversation finished, exact response marker independently confirmed. All 9 parser/validation cases passed. One status lookup measured ~3,816 ms elapsed and 8,192 KiB peak child RSS; no browser RAM comparison was available on the same host. Metrics are for client lookup, not AI inference or provider quota.
 
-## Kilo Gateway (experimental anonymous mode)
+## Kilo Gateway
 
 ```sh
 nim c -d:release -d:ssl -o:build/kilo-nim src/kilo_nim.nim
@@ -77,16 +77,20 @@ build/kilo-nim preflight
 build/kilo-nim public-prompt synthetic.txt
 ```
 
-Uses only the [documented gateway](https://kilo.ai/docs/gateway/authentication), anonymously; the single explicit text model must still be marked free with zero token/request prices in the live catalog. No account key, tools, paid fallbacks, retries, or automatic model routing. **Never send confidential or personal data**: free models may retain and train on prompts. Eight offline tests pass and the read-only live catalog preflight was successful. A synthetic inference attempt did not return a valid completion; do not treat this adapter as operational for inference yet. Anonymous free allowance is rate-limited by IP. The official Kilo personal-token flow requires account authentication and is not part of this adapter yet.
+Uses the [documented gateway](https://kilo.ai/docs/gateway/authentication) with anonymous or separately authorized personal OAuth access. The explicit model must still be listed free with zero checked prices in the live catalog. No automatic paid fallback, tools, retries or confidential prompts. See [operations guide](docs/operations.md) for private storage, official consent, and explicit refresh/revoke. Account usage and live test receipts belong in a private ledger, never here.
 
 ## Quota selector and complete offline test suite
 
 The generic deterministic quota selector is under [quota/](quota/README.md), with synthetic test fixtures only. Keep your real ledger private. It recommends a route; it does not authenticate, reserve slots or start jobs. It rejects exhausted and unavailable providers, stale observations, over-capacity claims, and conflicting IDs. Unknown free quota requires coordinator confirmation. One writer at a time until an interprocess lock is implemented.
 
-Run all four offline suites in both debug and release:
+Run all five offline suites in both debug and release:
 
 ```sh
 NIM=nim bash tests/run_all.sh
 ```
 
-Verified against Nim 2.4.4 on Linux x86_64: router 25, Kiro 8, OpenHands 9, Kilo 8 cases per configuration = **100 passed**. Separately verified live read-only Kilo catalog, OpenHands finished task lookup, Kiro binary doctor, Antigravity official quota command. The complete Floppy/cache/message pipeline is not implemented yet. No live inference is performed by this runner. Provider quotas and private task contents are never published here.
+Verified against Nim 2.4.4 on Linux x86_64: router 25, Kiro 8, OpenHands 9, Kilo free model 9, Kilo OAuth 9 cases per configuration = **120 passed**. Separately verified live read-only Kilo catalog, OpenHands finished task lookup, Kiro binary doctor, Antigravity official quota command. The complete Floppy/cache/message pipeline is not implemented yet. No live inference is performed by this runner. Provider quotas and private task contents are never published here.
+
+## Continuity
+
+[Operations and manager handoff](docs/operations.md) contains portable setup, quota and approval rules. Private ledgers, credentials and user data stay outside this public repository.
