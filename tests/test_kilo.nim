@@ -26,3 +26,7 @@ suite "Free model guard":
     check checkResponse(doc)["usage"]["total_tokens"].getInt == 8
   test "reject malformed":
     expect ValueError: discard checkResponse(%*{"choices":[]})
+  test "rate limit classification without leaking response bodies":
+    check gatewayFailure(429,$(%*{"account_quota":true,"message":"private"}),"false")=="Kilo HTTP 429 rate_limit signed_in_account no_retry"
+    check gatewayFailure(429,$(%*{"error":{"code":"PROMOTION_MODEL_LIMIT_REACHED"}}),"false")=="Kilo HTTP 429 rate_limit anonymous_ip no_retry"
+    check gatewayFailure(402,"private","")=="Kilo HTTP 402 credit_required"
