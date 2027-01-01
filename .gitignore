@@ -1,0 +1,13 @@
+build/
+nimcache/
+*.exe
+*.log
+*.jsonl
+.env
+.env.*
+*.pem
+*.key
+*.token
+home/
+credentials/
+.secrets/
