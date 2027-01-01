@@ -7,8 +7,10 @@ A small Nim toolkit for driving AI coding agents through their **official** CLIs
 | Adapter | Transport | Status |
 |---|---|---|
 | Kiro | Official Kiro CLI v3, JSONL, local sandbox | Verified: real authenticated run, 8 offline checks |
-| Antigravity | Official `agy` CLI | Binary checked; remote sessions support interactive CLI, not print mode according to current docs. Authentication/adapter testing remains. |
+| Antigravity | Official `agy` CLI | Binary checked; remote sessions support interactive CLI, not print mode according to current docs. Authenticated headless local plan run verified; Nim adapter pending. |
 | OpenHands | Documented Cloud REST API V1 | Verified: scoped reader and runner keys, real task start/status, 9 offline checks |
+| Kilo Gateway | Official public OpenAI-compatible API | Experimental: anonymous catalog preflight verified, 8 offline checks; live inference and personal token not yet verified. |
+| OpenCode | Official CLI | Installed and version command verified; model execution not yet verified. |
 | Grok Bot | Documented authenticated routine webhook | Planned; requires connected Bot and an explicit routine |
 | Muse | Approved browser / GitHub task queue | No equivalent official direct consumer endpoint verified. |
 | Mistral Vibe | Official CLI and documented output modes | Planned; verify authentication and plan bounds. |
@@ -65,3 +67,14 @@ OH_KEY_FILE=/private/readonly.key build/openhands-nim <conversation_id>
 A start task is not a finished agent task. The adapter returns IDs and state, never treats READY as a successful outcome. POST requests are not automatically retried; reconcile the existing task ID on ambiguity. A read-only key works for conversation GET; start-task queries require the scoped Runner key on the tested account. The actual result should be verified independently (e.g. a specific test report or result record).
 
 **Live proof:** one synthetic prompt, no repository, free DeepSeek Flash default, API POST WORKING → start-task READY → conversation finished, exact response marker independently confirmed. All 9 parser/validation cases passed. One status lookup measured ~3,816 ms elapsed and 8,192 KiB peak child RSS; no browser RAM comparison was available on the same host. Metrics are for client lookup, not AI inference or provider quota.
+
+## Kilo Gateway (experimental anonymous mode)
+
+```sh
+nim c -d:release -d:ssl -o:build/kilo-nim src/kilo_nim.nim
+nim c -r -d:ssl tests/test_kilo.nim
+build/kilo-nim preflight
+build/kilo-nim public-prompt synthetic.txt
+```
+
+Uses only the [documented gateway](https://kilo.ai/docs/gateway/authentication), anonymously; the single explicit text model must still be marked free with zero token/request prices in the live catalog. No account key, tools, paid fallbacks, retries, or automatic model routing. **Never send confidential or personal data**: free models may retain and train on prompts. Eight offline tests pass and the read-only live catalog preflight was successful. A synthetic inference attempt did not return a valid completion; do not treat this adapter as operational for inference yet. Anonymous free allowance is rate-limited by IP. The official Kilo personal-token flow requires account authentication and is not part of this adapter yet.
