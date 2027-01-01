@@ -6,8 +6,8 @@ NIM="${NIM:-nim}"
 ROOT="$(mktemp -d)"
 trap 'rm -rf -- "$ROOT"' EXIT
 mkdir -p "$ROOT/bridge"/{src,tests,build}
-cp src/{kiro_nim,openhands_nim,kilo_nim}.nim "$ROOT/bridge/src/"
-cp tests/{test_cli.py,test_readonly.nim,test_kilo.nim} "$ROOT/bridge/tests/"
+cp src/{kiro_nim,openhands_nim,kilo_nim,kilo_device}.nim "$ROOT/bridge/src/"
+cp tests/{test_cli.py,test_readonly.nim,test_kilo.nim,test_device.nim} "$ROOT/bridge/tests/"
 cp -r quota "$ROOT/bridge/quota"
 cd "$ROOT/bridge"
 for mode in debug release; do
@@ -19,5 +19,6 @@ for mode in debug release; do
   python3 tests/test_cli.py
   "$NIM" c -r "${flags[@]}" -d:ssl --hints:off --nimcache:"$ROOT/cache-oh-$mode" -o:"$ROOT/oh-tests" tests/test_readonly.nim
   "$NIM" c -r "${flags[@]}" -d:ssl --hints:off --nimcache:"$ROOT/cache-kilo-$mode" -o:"$ROOT/kilo-tests" tests/test_kilo.nim
+  "$NIM" c -r "${flags[@]}" -d:ssl --hints:off --nimcache:"$ROOT/cache-device-$mode" -o:"$ROOT/device-tests" tests/test_device.nim
 done
 echo "All offline suites passed."
