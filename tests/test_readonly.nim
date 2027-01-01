@@ -18,3 +18,13 @@ suite "read-only REST parser":
     expect ValueError: discard summarize("""[{"id":"../secret"}]""")
   test "missing status":
     check summarize("""[{"id":"x"}]""")["items"][0]["execution_status"].getStr=="unknown"
+  test "startup READY is NOT task completion":
+    let j=summarizeStart("""[{"id":"task-1","status":"READY","app_conversation_id":"conv-1"}]""")
+    check j["conversation_id"].getStr=="conv-1"
+    check not j["task_completed"].getBool
+  test "startup WORKING without conversation id":
+    let j=summarizeStart("""{"id":"task-1","status":"WORKING","app_conversation_id":null}""")
+    check not j.hasKey("conversation_id") and not j["task_completed"].getBool
+  test "malformed or ambiguous task response":
+    expect ValueError: discard summarizeStart("""{"status":"READY"}""")
+    expect ValueError: discard summarizeStart("""[]""")
