@@ -1,7 +1,7 @@
 ## Synthetic fixtures only. Run debug and release:
 ##   nim c -r tests/test_cache_message.nim
 ##   nim c -r -d:release tests/test_cache_message.nim
-import std/[os, osproc, posix, strutils, times]
+import std/[os, osproc, posix, strutils, times, monotimes]
 import ../cache_message
 
 var passed = 0
@@ -48,6 +48,18 @@ if paramCount() >= 2 and paramStr(1) == "worker-put":
   let m = fixture()
   discard cachePut(paramStr(2), m, m, "synthetic-result", 1000, 3600)
   quit(0)
+
+# Run each potentially blocking operation in its own process with a
+# deadline enforced by the parent, so the regression cannot hang CI.
+if paramCount() >= 2 and paramStr(1) in ["worker-fifo-miss", "worker-fifo-refuse", "worker-fifo-hit"]:
+  let m = fixture()
+  let operation = paramStr(1)
+  try:
+    let hit = cacheGet(paramStr(2), m, 1001)
+    quit(if operation == "worker-fifo-miss" and not hit.found or
+            operation == "worker-fifo-hit" and hit.found: 0 else: 2)
+  except CacheError:
+    quit(if operation == "worker-fifo-refuse": 0 else: 3)
 
 let root = getTempDir() / ("cm-test-" & $getpid())
 removeDir(root); createDir(root)
@@ -169,6 +181,50 @@ check(cacheGc(cacheDir, 1001) == 0 and symlinkExists(entryPath),
       "gc never deletes symlink entry")
 removeFile(entryPath); writeFile(entryPath, saved)
 discard chmod(entryPath.cstring, Mode(0o600))
+
+# FIFO poison: create only synthetic private stores; the worker must
+# return before the deadline. A subsequent process must acquire the lock.
+proc fifoWorker(op, dir: string): bool =
+  let child = startProcess(getAppFilename(), args = @[op, dir],
+                          options = {poParentStreams})
+  defer: child.close()
+  let deadline = getMonoTime() + initDuration(seconds = 3)
+  var code = child.peekExitCode()
+  while code == -1 and getMonoTime() < deadline:
+    sleep(10)
+    code = child.peekExitCode()
+  if code == -1:
+    child.kill()
+    discard child.waitForExit()
+    return false
+  code == 0
+
+let fifoDir = root / "fifo-store"
+let fifoKey = cachePut(fifoDir, m, m, "safe payload", 1000, 300)
+let fifoEntry = fifoDir / "cache" / ("det-" & fifoKey & ".json")
+let fifoSaved = readFile(fifoEntry)
+removeFile(fifoEntry)
+check(mkfifo(fifoEntry.cstring, Mode(0o600)) == 0, "synthetic cache FIFO created")
+check(fifoWorker("worker-fifo-miss", fifoDir), "FIFO entry misses before deadline")
+var fifoStat: Stat
+check(lstat(fifoEntry.cstring, fifoStat) == 0 and
+      (int(fifoStat.st_mode) and 0o170000) == 0o010000 and
+      cacheGc(fifoDir, 1001) == 0, "GC preserves FIFO, lock released")
+removeFile(fifoEntry); writeFile(fifoEntry, fifoSaved)
+discard chmod(fifoEntry.cstring, Mode(0o600))
+check(fifoWorker("worker-fifo-hit", fifoDir), "restored entry hits without held lock")
+
+for control in [".clock-high-water", ".lock", ".cache-message-store"]:
+  let path = fifoDir / control
+  let content = readFile(path)
+  removeFile(path)
+  check(mkfifo(path.cstring, Mode(0o600)) == 0, "synthetic control FIFO " & control)
+  check(fifoWorker("worker-fifo-refuse", fifoDir), "FIFO control refused before deadline: " & control)
+  check(lstat(path.cstring, fifoStat) == 0 and
+        (int(fifoStat.st_mode) and 0o170000) == 0o010000, "FIFO control unchanged: " & control)
+  removeFile(path); writeFile(path, content)
+  discard chmod(path.cstring, Mode(0o600))
+  check(fifoWorker("worker-fifo-hit", fifoDir), "restored control lets hit: " & control)
 
 # TTL expiry + durable high-water: no resurrection after expiry/rewind.
 let ttlDir = root / "ttl"
@@ -367,4 +423,5 @@ expectFail("journal entry count bound refused"):
                         1000 + MaxJournalEntries + 1)
 
 echo "ALL ", passed, " CHECKS PASSED"
+
 
