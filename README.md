@@ -8,7 +8,7 @@ A small Nim toolkit for driving AI coding agents through their **official** CLIs
 |---|---|---|
 | Kiro | Official Kiro CLI v3, JSONL, local sandbox | Verified: real authenticated run, 8 offline checks |
 | Antigravity | Official `agy` CLI | Binary checked; remote sessions support interactive CLI, not print mode according to current docs. Authentication/adapter testing remains. |
-| OpenHands | Documented Cloud REST API V1 | Verified: scoped read-only account key, real status GET, 6 offline checks |
+| OpenHands | Documented Cloud REST API V1 | Verified: scoped reader and runner keys, real task start/status, 9 offline checks |
 | Grok Bot | Documented authenticated routine webhook | Planned; requires connected Bot and an explicit routine |
 | Muse | Approved browser / GitHub task queue | No equivalent official direct consumer endpoint verified. |
 | Mistral Vibe | Official CLI and documented output modes | Planned; verify authentication and plan bounds. |
@@ -52,4 +52,16 @@ nim c -r -d:release -d:ssl tests/test_readonly.nim
 OH_KEY_FILE=/private/readonly.key build/openhands-nim
 ```
 
-Verified 6/6 offline parser tests and a live authorized HTTP response with a real finished conversation using Nim's HTTP client. This is a status lookup, not a new model call or proof of the underlying work's correctness. Agent start requires separately scoped permission and is not implemented in this version. No paid model API key used.
+Verified 6/6 offline parser tests and a live authorized HTTP response with a real finished conversation using Nim's HTTP client. This is a status lookup, not a new model call or proof of the underlying work's correctness. Agent start requires separately scoped Agent Runner permission, a verified free profile, and an explicit prompt file. No paid model API key used.
+
+### Starting a task after authorizing Agent Runner
+```sh
+export OH_RUNNER_KEY_FILE=/private/runner.key
+export OH_LLM_PROFILE=Default # confirm this is a free profile in your account first
+build/openhands-nim start synthetic-prompt.txt
+build/openhands-nim start-status <start_task_id>
+OH_KEY_FILE=/private/readonly.key build/openhands-nim <conversation_id>
+```
+A start task is not a finished agent task. The adapter returns IDs and state, never treats READY as a successful outcome. POST requests are not automatically retried; reconcile the existing task ID on ambiguity. A read-only key works for conversation GET; start-task queries require the scoped Runner key on the tested account. The actual result should be verified independently (e.g. a specific test report or result record).
+
+**Live proof:** one synthetic prompt, no repository, free DeepSeek Flash default, API POST WORKING → start-task READY → conversation finished, exact response marker independently confirmed. All 9 parser/validation cases passed. One status lookup measured ~3,816 ms elapsed and 8,192 KiB peak child RSS; no browser RAM comparison was available on the same host. Metrics are for client lookup, not AI inference or provider quota.
