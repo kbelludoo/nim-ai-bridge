@@ -78,3 +78,15 @@ build/kilo-nim public-prompt synthetic.txt
 ```
 
 Uses only the [documented gateway](https://kilo.ai/docs/gateway/authentication), anonymously; the single explicit text model must still be marked free with zero token/request prices in the live catalog. No account key, tools, paid fallbacks, retries, or automatic model routing. **Never send confidential or personal data**: free models may retain and train on prompts. Eight offline tests pass and the read-only live catalog preflight was successful. A synthetic inference attempt did not return a valid completion; do not treat this adapter as operational for inference yet. Anonymous free allowance is rate-limited by IP. The official Kilo personal-token flow requires account authentication and is not part of this adapter yet.
+
+## Quota selector and complete offline test suite
+
+The generic deterministic quota selector is under [quota/](quota/README.md), with synthetic test fixtures only. Keep your real ledger private. It recommends a route; it does not authenticate, reserve slots or start jobs. It rejects exhausted and unavailable providers, stale observations, over-capacity claims, and conflicting IDs. Unknown free quota requires coordinator confirmation. One writer at a time until an interprocess lock is implemented.
+
+Run all four offline suites in both debug and release:
+
+```sh
+NIM=nim bash tests/run_all.sh
+```
+
+Verified against Nim 2.4.4 on Linux x86_64: router 25, Kiro 8, OpenHands 9, Kilo 8 cases per configuration = **100 passed**. Separately verified live read-only Kilo catalog, OpenHands finished task lookup, Kiro binary doctor, Antigravity official quota command. The complete Floppy/cache/message pipeline is not implemented yet. No live inference is performed by this runner. Provider quotas and private task contents are never published here.
