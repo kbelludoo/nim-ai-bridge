@@ -82,7 +82,13 @@ proc validPath(s:string):bool =
     if ord(c)<32 or ord(c)==127: return false
   true
 
-proc readFileBounded(path:string,mode:string):string =
+proc sameStat(a,b:Stat):bool =
+  a.st_dev==b.st_dev and a.st_ino==b.st_ino and
+    a.st_mode==b.st_mode and a.st_size==b.st_size and
+    a.st_mtim.tv_sec==b.st_mtim.tv_sec and a.st_mtim.tv_nsec==b.st_mtim.tv_nsec and
+    a.st_ctim.tv_sec==b.st_ctim.tv_sec and a.st_ctim.tv_nsec==b.st_ctim.tv_nsec
+
+proc readFileBounded(path:string,mode:string):tuple[content:string,stamp:Stat] =
   let fd=posix.open(path.cstring,O_RDONLY or O_NONBLOCK or NoFollow)
   if fd<0: refuse("cannot open worktree file")
   defer:discard posix.close(fd)
@@ -93,18 +99,19 @@ proc readFileBounded(path:string,mode:string):string =
   if (int(st.st_mode) and 0o7777) != expectedMode:
     refuse("index/worktree mode or permission mismatch")
   if st.st_size<0 or st.st_size>MaxFileBytes:refuse("worktree file exceeds bound")
-  result=newString(int(st.st_size))
+  result.content=newString(int(st.st_size))
   var off=0
-  while off<result.len:
-    let n=posix.read(fd,addr result[off],result.len-off)
+  while off<result.content.len:
+    let n=posix.read(fd,addr result.content[off],result.content.len-off)
     if n<=0:refuse("worktree read changed")
     off+=n
   # A file that grew during the read is not a stable snapshot.
   var extra:char
   if posix.read(fd,addr extra,1)!=0:refuse("worktree read changed")
   var after:Stat
-  if fstat(fd,after)!=0 or after.st_size!=st.st_size or after.st_mtime!=st.st_mtime or after.st_ctime!=st.st_ctime:
+  if fstat(fd,after)!=0 or not sameStat(st,after):
     refuse("file changed during read")
+  result.stamp=after
 
 # One Git process for all blobs. Send one known OID at a time and
 # consume its exact declared binary length before sending another.
@@ -113,7 +120,12 @@ proc readBlob(p:Process,oid:string):string =
   p.inputStream.writeLine(oid)
   p.inputStream.flush()
   var header:string
-  if not p.outputStream.readLine(header):refuse("missing blob header")
+  for i in 0..127:
+    if p.outputStream.atEnd:refuse("missing blob header")
+    let c=p.outputStream.readChar()
+    if c=='\n':break
+    header.add c
+    if i==127:refuse("blob header exceeds bound")
   let fields=header.splitWhitespace()
   if fields.len!=3 or fields[0]!=oid or fields[1]!="blob":
     refuse("unexpected blob header")
@@ -198,6 +210,7 @@ proc collectCleanFullTree*(root:string,provenance:Manifest):Manifest =
   result.mergeBase=mergeBase
   result.mergeBaseProof="merge-base:" & mergeBase & ":" & base & ":" & head
   var total=0
+  var stamps=initTable[string,Stat]()
   let blobs=gitProcess(r,@["cat-file","--batch"])
   defer:
     if blobs.running:
@@ -207,7 +220,8 @@ proc collectCleanFullTree*(root:string,provenance:Manifest):Manifest =
   for path in paths:
     if not tracked.hasKey(path):refuse("untracked or ignored file")
     let node=tracked[path]
-    let content=readFileBounded(r/path,node.mode)
+    let (content,stamp)=readFileBounded(r/path,node.mode)
+    stamps[path]=stamp
     total+=content.len
     if total>MaxTreeBytes:refuse("tree bytes exceed bound")
     let blob=readBlob(blobs,node.oid)
@@ -217,9 +231,15 @@ proc collectCleanFullTree*(root:string,provenance:Manifest):Manifest =
       contentHash:h,stagedHash:h,worktreeHash:h)
   blobs.inputStream.close()
   if blobs.waitForExit()!=0:refuse("Git blob reader failed")
-  # A second index/tree/path comparison catches ordinary concurrent changes.
+  # Recheck index/tree/paths and per-file metadata, including inode and
+  # nanosecond stamps. This detects ordinary mutations during collection,
+  # not a lock or protection against a hostile concurrent writer.
   # Caller must run a second full snapshot after the deterministic operation.
   if head!=runGit(r,@["rev-parse","--verify","HEAD"]).strip or
     index!=parseTree(runGit(r,@["ls-files","--stage","-z"]),true) or paths!=inventory(r,tracked):
     refuse("snapshot changed during collection")
+  for path in paths:
+    var current:Stat
+    if lstat((r/path).cstring,current)!=0 or not sameStat(stamps[path],current):
+      refuse("worktree changed during collection")
   validateManifest(result)
