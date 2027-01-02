@@ -94,3 +94,7 @@ Verified against Nim 2.4.4 on Linux x86_64: router 25, Kiro 8, OpenHands 9, Kilo
 ## Continuity
 
 [Operations and manager handoff](docs/operations.md) contains portable setup, quota and approval rules. Private ledgers, credentials and user data stay outside this public repository.
+
+## Optional Floppy deterministic snapshot evidence
+
+The local Linux adapter can consume explicitly public or synthetic `text/plain` snapshots through a pinned Floppy `--read` cache and return exact `floppy.answer.v1` evidence with fresh/replay execution counts. It is separate from FULL_TREE replay, does not dispatch providers, and does not cache model prompts, model responses, credentials or approvals. See [setup and real-reader offline integration tests](docs/snapshot_evidence.md).
